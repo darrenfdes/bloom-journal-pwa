@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -166,6 +166,56 @@ describe('BloomMeadow', () => {
       vi.setSystemTime(new Date(2026, 7, 12, 23, 0, 0));
       renderMeadow({ live: true, liveSceneEffects: ['shootingStars'] });
       expect(screen.getAllByTestId('shooting-star').length).toBeGreaterThan(0);
+    });
+  });
+
+  describe('Santa on Christmas Eve (live mode)', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const openAt = (now: Date) => {
+      vi.setSystemTime(now);
+      renderMeadow({ live: true });
+      act(() => void vi.advanceTimersByTime(1_500));
+    };
+
+    it('flies as soon as the garden opens after 8pm, then comes back', () => {
+      openAt(new Date(2026, 11, 24, 21, 0, 0));
+      expect(screen.getByTestId('santa-flight')).toBeInTheDocument();
+      act(() => void vi.advanceTimersByTime(60_000));
+      expect(screen.queryByTestId('santa-flight')).not.toBeInTheDocument();
+      let returned = false;
+      for (let i = 0; i < 25 && !returned; i++) {
+        act(() => void vi.advanceTimersByTime(10_000));
+        returned = screen.queryByTestId('santa-flight') !== null;
+      }
+      expect(returned).toBe(true);
+    });
+
+    it('brings moonlit snow with him, and only that night', () => {
+      openAt(new Date(2026, 11, 24, 21, 0, 0));
+      expect(document.querySelector('path[fill="#4b5b88"]')).toBeInTheDocument();
+      cleanup();
+      openAt(new Date(2026, 11, 25, 21, 0, 0));
+      expect(document.querySelector('path[fill="#4b5b88"]')).not.toBeInTheDocument();
+    });
+
+    it('sets off when the clock reaches 8pm in an already-open garden', () => {
+      openAt(new Date(2026, 11, 24, 19, 58, 30));
+      expect(screen.queryByTestId('santa-flight')).not.toBeInTheDocument();
+      act(() => void vi.advanceTimersByTime(120_000));
+      act(() => void vi.advanceTimersByTime(1_500));
+      expect(screen.getByTestId('santa-flight')).toBeInTheDocument();
+    });
+
+    it('stays away on Christmas night', () => {
+      openAt(new Date(2026, 11, 25, 21, 0, 0));
+      expect(screen.queryByTestId('santa-flight')).not.toBeInTheDocument();
     });
   });
 

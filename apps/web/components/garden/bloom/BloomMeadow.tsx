@@ -46,6 +46,7 @@ import {
   type ShootState,
   type SoloBirdState,
 } from '@/components/garden/bloom/creatures';
+import { SANTA_KEYFRAMES, SantaFlight, type SantaState } from '@/components/garden/bloom/santa';
 import { ShootingStar, CometVisual, SHOOTING_STAR_KEYFRAMES, COMET_KEYFRAMES, SHOOTING_STAR_ANGLE, COMET_ANGLE, cometSpawnGeom } from '@/components/garden/bloom/shooting-star-visual';
 import { buildMeadowLayout, type PlacedEntry } from '@/lib/garden/bloom/layout';
 import { MOODS } from '@/lib/garden/bloom/moods';
@@ -68,6 +69,7 @@ import { mulberry32 } from '@/lib/garden/bloom/rng';
 import { seasonGrass, seasonHill, seasonLookForDate } from '@/lib/garden/bloom/season';
 import { readMemoryReplayDismiss, writeMemoryReplayDismiss } from '@/lib/memory-replay/dismiss';
 import { DUCK_FLIGHT, duckSessionChance, SOLO_BIRDS, soloBirdChance } from '@/lib/garden/bloom/ducks';
+import { isSantaNight, SANTA_FLIGHT, santaRoute } from '@/lib/garden/bloom/santa';
 import { SPECIAL_STAR } from '@/lib/garden/bloom/shooting-star';
 import {
   apsisForEvent,
@@ -116,6 +118,10 @@ const BIRTHDAY_FIREWORKS_MS = 12_000;
 // Snow-covered parallax hills (back → front). Hazy blue in the distance,
 // fading to near-white up close, so the back range reads as snowy peaks.
 const SNOW_HILLS: [string, string, string] = ['#b6cde7', '#d3e2f3', '#edf4fc'];
+// The same snow by moonlight, so it doesn't glare against the night sky.
+const SNOW_HILLS_NIGHT: [string, string, string] = ['#4b5b88', '#6576a3', '#8495c0'];
+const SNOW_GROUND = { edge: 'rgba(208,224,243,.85)', top: '#e6f0fb', mid: '#f5f9ff', base: '#ffffff' };
+const SNOW_GROUND_NIGHT = { edge: 'rgba(150,172,224,.85)', top: '#b4c6f2', mid: '#c2d2f8', base: '#cddbfd' };
 // Sheep coats: fleece + matching belly shade + point (face/leg) colour. Most sheep are cream with
 // charcoal points; the rarer grey (Gotland-style silver fleece, near-black points) and
 // chestnut-brown (warm tan-brown points) breeds mix in at about one in six each.
@@ -256,6 +262,7 @@ export function BloomMeadow({
   const [birthdayFireworks, setBirthdayFireworks] = useState(false);
   const [ducks, setDucks] = useState<DuckFlightState | null>(null);
   const [birds, setBirds] = useState<SoloBirdState | null>(null);
+  const [santa, setSanta] = useState<SantaState | null>(null);
 
   /* world-events browser (sky playground only) */
   const [eventMode, setEventMode] = useState(false);
@@ -307,8 +314,10 @@ export function BloomMeadow({
   }, [moonPreset, live, liveNow]);
   const moonShadow = getMoonPhaseShadowSvgPath(48, moonState, latitude);
 
-  /* effective weather: live → real API category; otherwise the manual selection */
-  const cat: WeatherCategory = live ? liveWeather?.category ?? 'clear' : weatherCat;
+  /* effective weather: live → real API category (always snow while Santa is about);
+     otherwise the manual selection */
+  const santaNight = live && isSantaNight(liveNow);
+  const cat: WeatherCategory = santaNight ? 'snow' : live ? liveWeather?.category ?? 'clear' : weatherCat;
   const fairSky = cat === 'clear' || cat === 'partly_cloudy';
   const lowSun = phaseKey === 'dawn' || phaseKey === 'golden' || phaseKey === 'dusk';
   const winterDawn = seasonLook.season === 'winter' && phaseKey === 'dawn';
@@ -319,6 +328,7 @@ export function BloomMeadow({
   const precip = isPrecipitatingCategory(cat); // drizzle | rain | heavy_rain | thunderstorm
   const heavyRain = cat === 'heavy_rain'; // gates the lone ram's night-only 20% chance
   const isSnow = cat === 'snow';
+  const snowGround = phaseKey === 'night' ? SNOW_GROUND_NIGHT : SNOW_GROUND;
   const sheepHidden = precip || isSnow; // the flock shelters out of sight in wet/snowy weather
   const isStormy = shouldShowLightning(cat); // thunderstorm | heavy_rain
   const rainFx = getRainLayerOpacity(cat); // { sheet, drop }
@@ -869,9 +879,25 @@ export function BloomMeadow({
     else safeTimeout(go, shift ? 1500 : 100);
   };
 
+  const spawnSanta = (manual: boolean) => {
+    const shift = manual && phaseKey !== 'night';
+    if (shift) setPhaseKey('night');
+    if (manual) setWeatherCat('snow');
+    const go = () => {
+      const at = live ? celestialAt(new Date()).moon : PHASES.night.moon;
+      const moon = { x: (at.x / 100) * vw, y: (at.y / 100) * vh };
+      const route = santaRoute(vw, vh, moon);
+      const run = Date.now();
+      setSanta({ run, ...route });
+      // + the last of the stardust fading out
+      safeTimeout(() => setSanta((s) => (s?.run === run ? null : s)), (route.dur + 9) * 1000);
+    };
+    safeTimeout(go, shift ? 1500 : 100);
+  };
+
   /* ambient: a creature wanders through on its own every minute or two */
-  const triggersRef = useRef({ spawnButterflies, spawnFox, spawnShadow, spawnShoot, spawnDucks, spawnBirds, phaseKey });
-  triggersRef.current = { spawnButterflies, spawnFox, spawnShadow, spawnShoot, spawnDucks, spawnBirds, phaseKey };
+  const triggersRef = useRef({ spawnButterflies, spawnFox, spawnShadow, spawnShoot, spawnDucks, spawnBirds, spawnSanta, phaseKey });
+  triggersRef.current = { spawnButterflies, spawnFox, spawnShadow, spawnShoot, spawnDucks, spawnBirds, spawnSanta, phaseKey };
   useEffect(() => {
     if (!creatures) return;
     let on = true;
@@ -980,6 +1006,21 @@ export function BloomMeadow({
       timers.forEach(clearTimeout);
     };
   }, [live, specialStar, isBirthday]);
+
+  /* live: on Christmas Eve night Santa crosses as soon as the garden opens, then every 3–5 min */
+  useEffect(() => {
+    if (!santaNight) return;
+    let t: ReturnType<typeof setTimeout>;
+    const schedule = (ms: number) => {
+      t = setTimeout(() => {
+        triggersRef.current.spawnSanta(false);
+        const [lo, hi] = SANTA_FLIGHT.repeatEveryMs;
+        schedule(lo + Math.random() * (hi - lo));
+      }, ms);
+    };
+    schedule(SANTA_FLIGHT.firstFlightDelayMs);
+    return () => clearTimeout(t);
+  }, [santaNight]);
 
   /* live: ducks join 1 in 3 golden hours (1 in 6 dusks); when they do, a V crosses every
      2–3 min. Keyed on phaseKey so the roll happens exactly once per phase entry (mount in
@@ -1107,6 +1148,7 @@ export function BloomMeadow({
         ${SHOOTING_STAR_KEYFRAMES}
         ${COMET_KEYFRAMES}
         ${SEASON_PARTICLE_KEYFRAMES}
+        ${santa ? SANTA_KEYFRAMES : ''}
         @media (prefers-reduced-motion: reduce){*{animation-duration:.01s !important;animation-iteration-count:1 !important;transition-duration:.01s !important}}
       `}</style>
 
@@ -1234,6 +1276,9 @@ export function BloomMeadow({
           </div>
         )}
 
+        {/* Santa (Christmas Eve) — in front of the moon, behind the hills */}
+        {santa && <SantaFlight key={santa.run} santa={santa} />}
+
       {/* comet (behind hills — shallow arc to hill crest) */}
         {showComet && (
           <CometVisual
@@ -1253,7 +1298,7 @@ export function BloomMeadow({
                 <stop offset="100%" stopColor="#121b29" stopOpacity={isSnow ? 0.02 : 0.06} />
               </linearGradient>
             </defs>
-            <path d={h.d} fill={isSnow ? SNOW_HILLS[i] : seasonHill(phase.hills[i]!, i, seasonLook)} style={{ transition: 'fill 1.6s ease' }} />
+            <path d={h.d} fill={isSnow ? (phaseKey === 'night' ? SNOW_HILLS_NIGHT : SNOW_HILLS)[i] : seasonHill(phase.hills[i]!, i, seasonLook)} style={{ transition: 'fill 1.6s ease' }} />
             <path d={h.d} fill={`url(#${hillLightId}-${i})`} />
             {h.trees.map((t) => (
               <Tree key={t.id} x={t.x} y={t.y} sc={t.sc} fill={phase.tree} />
@@ -1401,8 +1446,8 @@ export function BloomMeadow({
               position: 'absolute', left: 0, bottom: 0, width: '100%', height: G, zIndex: 1,
               opacity: isSnow ? 1 : 0, transition: 'opacity 1.2s ease', pointerEvents: 'none',
               background:
-                'radial-gradient(26px 13px at 50% 100%, #ffffff 60%, rgba(255,255,255,0) 72%) 0 4px / 52px 16px repeat-x,' +
-                'linear-gradient(180deg, rgba(208,224,243,.85) 0%, #e6f0fb 14%, #f5f9ff 38%, #ffffff 70%, #ffffff 100%)',
+                `radial-gradient(26px 13px at 50% 100%, ${snowGround.base} 60%, rgba(255,255,255,0) 72%) 0 4px / 52px 16px repeat-x,` +
+                `linear-gradient(180deg, ${snowGround.edge} 0%, ${snowGround.top} 14%, ${snowGround.mid} 38%, ${snowGround.base} 70%, ${snowGround.base} 100%)`,
             }}
           />
 
@@ -1737,6 +1782,7 @@ export function BloomMeadow({
             ['Shooting star', () => spawnShoot(true), !!shoot],
             ['Ducks', () => spawnDucks(true), !!ducks],
             ['Birds', () => spawnBirds(true), !!birds],
+            ['Santa', () => spawnSanta(true), !!santa],
           ]}
           eventMode={eventMode}
           onToggleEvents={toggleEvents}
